@@ -60,6 +60,22 @@ namespace Cp33 {
                 !Desk.ReloadAllowed(false,false,true,false,true,false,false) &&
                  Desk.ReloadAllowed(false,false,true,false,true,true,false),"manual takeover + reload throttle");
             var path=Path.Combine(dir,"unit-config.json");
+            Assert(new Settings().RetryIntervalMs==1000,"new plans default to 1 second");
+            File.WriteAllText(path,"{\"Day\":\"26\",\"Refresh\":true}");
+            var oldPlan=Settings.Load(path);
+            Assert(oldPlan.Day=="26"&&oldPlan.Refresh&&oldPlan.RetryIntervalMs==1000,"legacy plan retains choices with 1 second interval");
+            foreach(var value in new[]{"0.1","0.5","1","1.25","59.999","60"}) {
+                Assert(RetryInterval.TryParse(value,out var ms)&&RetryInterval.Seconds(ms)==value,"accept seconds "+value);
+                oldPlan.RetryIntervalMs=ms;oldPlan.Save(path);
+                Assert(Settings.Load(path).RetryIntervalMs==ms,"persist interval "+value);
+            }
+            foreach(var value in new[]{"0","0.099","60.001","-1","","NaN","Infinity","1e1","abc","1.0001"})
+                Assert(!RetryInterval.TryParse(value,out _),"invalid seconds rejected "+value);
+            foreach(var invalid in new[]{0,99,60001}) {
+                oldPlan.RetryIntervalMs=invalid;oldPlan.Save(path);
+                var safe=Settings.Load(path);
+                Assert(safe.RetryIntervalMs==1000 && safe.Day=="26","out-of-range stored value safely restored "+invalid);
+            }
             var state=new Settings{Bili=good,Day="26",Tier="普通票",BiliTier="VIP",BiliQuantity=2,Enter=true};
             state.Save(path);state.Save(path);
             var back=Settings.Load(path);
@@ -164,6 +180,38 @@ namespace Cp33 {
             Assert(desk.Windows.All(w=>w.Loaded), "demo can reopen both profiles");
             foreach(var w in desk.Windows)Assert(await w.Browser.ExecuteScriptAsync("document.getElementById('buy').disabled")=="true","canceled demo did not fire");
         }
+        static void EditRate(Desk desk,string input,string picture=null){
+            var previous=desk.Config.RetryIntervalMs;
+            bool valid=RetryInterval.TryParse(input,out var expected);
+            var button=desk.Main.B("RetryRate");
+            Assert(button.IsEnabled,"retry setting available during active session");
+            Dialog.TestDialog=popup=>{
+                var view=(System.Windows.Controls.ScrollViewer)popup.View.Content;
+                var row=popup.Body.Children.OfType<System.Windows.Controls.StackPanel>().First();
+                var box=row.Children.OfType<System.Windows.Controls.TextBox>().Single();
+                if(picture!=null){
+                    view.Background=Brushes.White;
+                    view.Measure(new Size(472,double.PositiveInfinity));
+                    view.Arrange(new Rect(0,0,472,view.DesiredSize.Height));
+                    Render(view,picture);
+                }
+                if(input=="0.1"){
+                    var options=popup.Body.Children.OfType<System.Windows.Controls.WrapPanel>().Single();
+                    var first=options.Children.OfType<System.Windows.Controls.Button>().First();
+                    first.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                } else box.Text=input;
+                var save=popup.Body.Children.OfType<System.Windows.Controls.StackPanel>().Last().Children.OfType<System.Windows.Controls.Button>().Last();
+                save.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                if(!valid){
+                    Assert(popup.Error.Visibility==Visibility.Visible,"invalid input is explained in the editor");
+                    popup.View.Close();
+                }
+            };
+            try{button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}
+            finally{Dialog.TestDialog=null;}
+            var target=valid?expected:previous;
+            Assert(desk.Config.RetryIntervalMs==target && button.Content.ToString().Contains(RetryInterval.Seconds(target)+" 秒"),"retry interval reflected on main page "+input);
+        }
         static async Task Multiple(Desk desk,string dir) {
             var cfg=desk.Config;
             Assert(cfg.Plans().Length==1 && cfg.Plans()[0].Day=="27" && cfg.Plans()[0].Bili=="VIP","legacy plan retained");
@@ -214,13 +262,31 @@ namespace Cp33 {
             Assert(r1.Contains("26")&&r1.Contains("VIP"),"fallback to second allowed live type");
             Assert(r2.Contains("27")&&r2.Contains("VIP"),"second date selected independently");
             Assert(c.Hold && desk.Running && b.TestStatus.Contains("缺票"),"hold one, keep unavailable date under watch");
+            int rev=b.Revision,held=c.TestInspections;
+            EditRate(desk,"0.099",Path.Combine(dir,"retry.png"));
+            EditRate(desk,"60");
+            Assert(b.TestStatus.Contains("60 秒"),"running window shows the saved interval immediately");
+            int attempts=b.TestInspections;
+            await Task.Delay(650);
+            Assert(b.TestInspections==attempts,"longer interval immediately postpones retries");
+            EditRate(desk,"0.1");
+            await Until(()=>b.TestInspections>=attempts+4,1600);
+            Assert(b.TestStatus.Contains("0.1 秒") && b.Revision==rev && c.TestInspections==held,"live 100ms local retries do not reload or resume another held window");
+            EditRate(desk,"1");
+            attempts=b.TestInspections;
+            await Task.Delay(500);
+            Assert(b.TestInspections==attempts,"one second setting prevents early retry");
+            await Until(()=>b.TestInspections>attempts,1800);
+            Assert(b.TestInspections==attempts+1,"one second retry resumes at next deadline");
             Assert(!a.Pending && !d.Pending,"order confirmation is not pending payment");
             a.Window.WindowState=WindowState.Minimized;
             await a.Browser.ExecuteScriptAsync("showPending()");
             await Until(()=>a.Pending,4000);
             Assert(a.Window.WindowState!=WindowState.Minimized && a.Window.Title.Contains("待付款") && a.Alerts==1,"payment restores original minimized pane");
             Assert(b.TestStatus.Contains("同场")&&c.Hold&&desk.Running,"payment stops only matching date across sites");
+            attempts=b.TestInspections;
             await Task.Delay(1200);
+            Assert(attempts==b.TestInspections,"matching pending payment halts future retries");
             Assert(a.Alerts==1,"no repeat foreground on same order");
             Render((FrameworkElement)desk.Main.Content,Path.Combine(dir,"sessions.png"));
             c.Recheck();
@@ -274,6 +340,61 @@ namespace Cp33 {
             Assert(desk.Windows.Length==4,"four independent views");
             foreach(var id in new[]{Site.Cpp,Site.Bili})Assert(desk.Windows.Where(p=>p.Site==id).Select(p=>p.Browser.CoreWebView2.Environment.UserDataFolder).Distinct().Count()==1,"shared profile within "+id);
         }
+        static void CreditChecks(Desk desk) {
+            var label=desk.Main.T("DeveloperCredit");
+            var profile=desk.Main.B("Developer");
+            var clock=desk.Main.T("Clock");
+            Assert(label.IsVisible && label.Text=="Developed by 蛋蛋喵/wsdd2","developer byline is visible");
+            Assert(profile.IsVisible && profile.Content.ToString().StartsWith("github.com/wsdd2") &&
+                   profile.TranslatePoint(new Point(profile.ActualWidth,0),desk.Main).X <
+                   clock.TranslatePoint(new Point(0,0),desk.Main).X-85,"visible GitHub link leaves room for the clock");
+            string launched=null;
+            Ui.TestBrowse=path=>launched=path;
+            try {profile.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));}
+            finally {Ui.TestBrowse=null;}
+            Assert(launched=="https://github.com/wsdd2","click opens the exact GitHub profile in the external browser");
+        }
+        static async Task GuideChecks(Desk desk,string dir) {
+            var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"CP33-使用手册.html");
+            Assert(File.Exists(file),"manual packaged with application");
+            string launched=null;
+            Ui.TestBrowse = path=>launched=path;
+            Dialog.TestDialog=dialog=>{
+                var button=dialog.Body.Children.OfType<System.Windows.Controls.Button>().Single(b=>b.Content.ToString()=="打开图文使用手册");
+                button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            };
+            desk.Main.B("Guide").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Dialog.TestDialog=null;
+            Ui.TestBrowse=null;
+            Assert(file==launched,"in-app help button hands the installed local guide to default browser");
+            var view = new Microsoft.Web.WebView2.Wpf.WebView2();
+            var win = new Window { Content=view, ShowActivated=false, ShowInTaskbar=false, WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize, Left=-12000,Top=-12000,Width=1200,Height=900 };
+            win.Show();
+            try{
+                var env=await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null,Path.Combine(dir,"Reader"));
+                await view.EnsureCoreWebView2Async(env);
+                var core=view.CoreWebView2;
+                bool ready=false;
+                core.NavigationStarting+=(o,evt)=>{if(!new Uri(evt.Uri).IsFile)evt.Cancel=true;};
+                core.NavigationCompleted+=(o,evt)=>{ready=evt.IsSuccess;};
+                core.Navigate(new Uri(launched).AbsoluteUri);
+                await Until(()=>ready,12000);
+                var ok=await core.ExecuteScriptAsync(@"document.images.length===4 && [...document.images].every(i=>i.complete && i.naturalWidth===+i.getAttribute('width') && i.naturalHeight===+i.getAttribute('height') && i.src.startsWith('data:image/png;base64,'))");
+                Assert(ok=="true","four inline screenshots decoded at native sizes");
+                var links=await core.ExecuteScriptAsync(@"document.links.length===12 && [...document.links].every(a=>a.hash && document.getElementById(a.hash.substring(1)))");
+                Assert(links=="true","all chapter and return links work in the local file");
+                foreach(var w in new[]{1200,768,375}){
+                    win.Width=w;
+                    await Task.Delay(430);
+                    var n=await core.ExecuteScriptAsync("window.innerWidth");
+                    var result=await core.ExecuteScriptAsync("document.documentElement.scrollWidth<=window.innerWidth && document.querySelectorAll('main section').length===6");
+                    Assert(result=="true"&&Math.Abs(int.Parse(n)-w)<30,"six sections and no horizontal overflow at "+n+"px");
+                    using(var stream=File.Create(Path.Combine(dir,"guide-"+w+".png"))) {
+                        await core.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,stream);
+                    }
+                }
+            }finally{view.Dispose();win.Close();}
+        }
         [STAThread]
         static int Main(string[] args) {
             var dir=Path.GetFullPath(args[0]);
@@ -289,8 +410,10 @@ namespace Cp33 {
                 desk.Main.ContentRendered+=async (s,e)=>{
                     try {
                         Render((FrameworkElement)desk.Main.Content,Path.Combine(dir,"preview.png"));
+                        CreditChecks(desk);
                         MakeIcon(desk.Main.N<FrameworkElement>("Mark"),dir);
                         Console.WriteLine("rendered "+desk.Main.ActualWidth+"x"+desk.Main.ActualHeight);
+                        if(args.Contains("guide"))await GuideChecks(desk,dir);
                         if(args.Contains("simulate")){await Simulate(desk,dir);await Multiple(desk,dir);}
                         if(args.Contains("public"))await Public(desk);
                         Console.WriteLine("PASS "+count);

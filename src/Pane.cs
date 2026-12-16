@@ -158,6 +158,7 @@ namespace Cp33 {
         public void Note(string message) {if(!Closed)status.Text=message;}
 #if TESTS
         public string TestStatus=>status.Text;
+        internal int TestInspections;
 #endif
         public void Navigate(string url) {
             if(Demo||Closed||!Site.Official(url))return;
@@ -197,6 +198,9 @@ namespace Cp33 {
             if(!Closed&&IsHome)Note("请在会员购搜索 CP33，进入详情后点「设为目标」。");
         }
         public async Task<string> Inspect(Settings config,bool pickDay,bool pickTier,bool act=true,SessionPlan session=null) {
+#if TESTS
+            TestInspections++;
+#endif
             var current=session??config.Plans()[0];
             int count=Demo?2:desk.CountFor(Site);
             var opt=new {test=Demo, cpp=Site==Site.Cpp,href=Source,day=current.Day,tiers=current.Options(Site),act,

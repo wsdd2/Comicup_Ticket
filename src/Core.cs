@@ -15,6 +15,7 @@ namespace Cp33 {
         internal const string Cpp = "https://www.allcpp.cn/allcpp/event/event.do?event=7454";
         internal const string Mall = "https://show.bilibili.com/platform/home.html";
         internal const string News = "https://weibo.com/comicup";
+        internal const string Developer = "https://github.com/wsdd2";
         internal static string Label(this Site s) => s == Site.Cpp ? "ALLCPP" : "B 站会员购";
         internal static string Login(this Site s) => s == Site.Cpp ? "https://www.allcpp.cn/" :
             "https://passport.bilibili.com/login?gourl=" + Uri.EscapeDataString(Mall);
@@ -75,9 +76,25 @@ namespace Cp33 {
         }
     }
 
+    internal static class RetryInterval {
+        internal const int DefaultMs=1000, MinimumMs=100, MaximumMs=60000;
+        internal static bool Valid(int ms) => ms>=MinimumMs && ms<=MaximumMs;
+        internal static string Seconds(int ms) => (ms/1000m).ToString("0.###",CultureInfo.InvariantCulture);
+        internal static bool TryParse(string input,out int ms) {
+            ms=0;
+            var text=(input??"").Trim().Replace('。','.').Replace('．','.');
+            if(!Regex.IsMatch(text,@"\A(?:[0-9]+(?:\.[0-9]{1,3})?|\.[0-9]{1,3})\z") ||
+                !decimal.TryParse(text,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var seconds) ||
+                seconds<MinimumMs/1000m || seconds>MaximumMs/1000m)return false;
+            ms=(int)(seconds*1000m);
+            return true;
+        }
+    }
+
     internal class Settings {
         public bool CppOn=true, BiliOn=true, Sound=true;
         public bool Enter=false, Refresh=false;
+        public int RetryIntervalMs=RetryInterval.DefaultMs;
         public string Sale="", Bili="", Day="", Tier="", BiliTier="";
         public int BiliQuantity=0;
         public SessionPlan[] Sessions;
@@ -92,6 +109,7 @@ namespace Cp33 {
         public string Address(Site s) => s==Site.Cpp ? Routes.Cpp : string.IsNullOrEmpty(Bili) ? Routes.Mall : Bili;
         public bool Enabled(Site s) => s==Site.Cpp ? CppOn : BiliOn;
         internal void Validate() {
+            if(!RetryInterval.Valid(RetryIntervalMs))RetryIntervalMs=RetryInterval.DefaultMs;
             if(Sessions!=null && !SessionPlan.Valid(Sessions))throw new InvalidDataException("场次设置无效。");
             Bili=Routes.ReadBili(Bili)??"";
             if(!Clock.Parse(Sale).HasValue) Sale="";

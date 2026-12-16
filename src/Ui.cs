@@ -52,7 +52,13 @@ namespace Cp33 {
             w.Activate();
         }
         public static Style Style(string key) => (Style)Application.Current.FindResource(key);
+#if TESTS
+        internal static Action<string> TestBrowse;
+#endif
         public static void Browse(string url) {
+#if TESTS
+            if(TestBrowse!=null){TestBrowse(url);return;}
+#endif
             try { Process.Start(new ProcessStartInfo(url){UseShellExecute=true}); }
             catch { MessageBox.Show("未能调用系统浏览器，请手动打开\n"+url); }
         }

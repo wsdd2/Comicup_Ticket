@@ -69,7 +69,9 @@ namespace Cp33 {
             Main.Click("Arrange",()=>Arrange(false,demo && panes.Any(p=>p.Demo)));
             Main.Click("SetTime",SetTime);Main.Click("Plan",Intervention);
             Main.Click("Choice",Preferences);
+            Main.Click("RetryRate",EditRetryInterval);
             Main.Click("News",()=>Ui.Browse(Routes.News));
+            Main.Click("Developer",()=>Ui.Browse(Routes.Developer));
             Main.Click("Guide",Guide);
             Main.Click("History",History);
             Main.Click("Demo",()=>Begin(true,true));
@@ -120,6 +122,7 @@ namespace Cp33 {
                 card.Opacity=Config.Enabled(s)?1:.72;
             }
             Main.B("Choice").Content=PlanSummary();
+            ShowRetryInterval();
             Main.B("SetTime").Content=Sale.HasValue?Config.Sale+"   修改":"设置开票时间";
             UpdateRequests();
             foreach(string k in new[]{"Auto","Retry","SetTime","Choice"})Main.N<Control>(k).IsEnabled=!Running;
@@ -194,7 +197,7 @@ namespace Cp33 {
             var run=RunFor(p);
             if(run!=null)PaintRun(run);
             if(Active(run)) {
-                if(resume){Report(run,"正在重新检查");run.Last="";run.CheckAfter=Clock.Now;}
+                if(resume){Report(run,"正在重新检查");run.Last="";run.RetryClock.Reset();run.CheckAfter=Clock.Now;}
                 else Finish(run,"已转为手动操作");
             }else if(!Running)DefaultState(p.Site);
             else if(p.Login)State(p.Site,"登录窗口已处理");

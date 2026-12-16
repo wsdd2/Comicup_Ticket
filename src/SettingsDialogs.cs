@@ -82,6 +82,43 @@ namespace Cp33 {
                 Save();Refresh();SyncLabel(Site.Bili);Log("已保存 "+plans.Length+" 个场次的票种偏好。");return true;
             });
         }
+        private void ShowRetryInterval() {
+            Main.B("RetryRate").Content="重试间隔  "+RetryInterval.Seconds(Config.RetryIntervalMs)+" 秒    修改";
+        }
+        private void EditRetryInterval(){
+            var d=new Dialog(Main,"设置重试间隔",488);
+            d.Say("未找到可用票种或购票入口时，各场次会按这个间隔重新检查当前页面。保存后对正在运行的任务也生效。");
+            d.Field("每次重试间隔（秒）");
+            var row=d.Add(new StackPanel{Orientation=Orientation.Horizontal});
+            var input=new TextBox{Text=RetryInterval.Seconds(Config.RetryIntervalMs),Width=104,MaxLength=12};
+            row.Children.Add(input);
+            var range=Ui.Label("0.1 至 60 秒，默认 1 秒");
+            range.Margin=new Thickness(12,0,0,0);row.Children.Add(range);
+            var shortcuts=d.Add(new WrapPanel{Margin=new Thickness(-4,10,0,9)});
+            foreach(var value in new[]{"0.1","0.5","1","2","5","10","30","60"}){
+                var b=Ui.Button(value,()=>{input.Text=value;input.Focus();input.SelectAll();});
+                b.Padding=new Thickness(10,0,10,0);b.MinWidth=44;b.Height=31;
+                b.Margin=new Thickness(4,0,0,5);shortcuts.Children.Add(b);
+            }
+            d.Say("重试只检查已加载的页面，不会重复提交订单。另行开启「缺票时刷新网页」后，网页刷新至少间隔 60 秒。");
+            d.View.ContentRendered+=(s,e)=>{input.Focus();input.SelectAll();};
+            d.Show(()=>{
+                if(!RetryInterval.TryParse(input.Text,out var ms)){
+                    d.Error.Text="请填写 0.1 至 60 之间的秒数，最多保留三位小数。";
+                    input.Focus();input.SelectAll();return false;
+                }
+                Config.RetryIntervalMs=ms;
+                ShowRetryInterval();
+                Log("各场次页面内重试间隔已调整为 "+RetryInterval.Seconds(ms)+" 秒。");
+                Save();
+                if(Running){
+                    foreach(var r in runs.Where(r=>!r.Done&&r.Last!=""&&r.Page!=null&&r.Page.Loaded&&!r.Page.Hold&&!r.Page.Pending))
+                        ShowWaiting(r,r.Last,true);
+                    Tick();
+                }
+                return true;
+            },"保存",Ui.Button("恢复默认",()=>{input.Text=RetryInterval.Seconds(RetryInterval.DefaultMs);input.SelectAll();input.Focus();},"Link"));
+        }
         private void SetTime(){SetTimeDialog();}
         private bool SetTimeDialog() {
             var saved=false;
@@ -122,6 +159,14 @@ namespace Cp33 {
         }
         private void Guide() {
             var d=new Dialog(Main,"使用说明",570);
+            var manual=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"CP33-使用手册.html");
+            if(System.IO.File.Exists(manual)){
+                var open=d.Add(Ui.Button("打开图文使用手册",()=>Ui.Browse(manual),"Primary"));
+                open.Height=36;
+                open.Margin=new Thickness(0,8,0,4);
+                open.HorizontalAlignment=HorizontalAlignment.Left;
+                open.ToolTip="使用默认浏览器阅读本机手册，无需联网";
+            }
             d.Field("1   分别登录");
             d.Say("点「同时预登录」，在两个独立官网窗口选择扫码或短信登录，以官网实际提供的选项为准。手机号和验证码只填在官网。登录状态分开保存在本机，平台过期后需重新登录，登录窗口可清除本机状态。");
             d.Field("检查购票人");
@@ -131,7 +176,7 @@ namespace Cp33 {
             d.Field("3   定时或立即监测");
             d.Say("点「场次与票种」勾选一天或两天。每个日期、每个平台分别选择不限票种，或按优先级填写票种，用逗号分隔。不限时优先保留已选项，否则按页面顺序选择第一个可用票种。B 站票数留空时跟随已核对人数。人数为零、未核验或张数不符时不会自动选票。仅在网页可识别且可选时尝试预选，无法核对张数请手动操作。");
             d.Say("按官方开票时间设置并启动。勾选自动进入时，每个渠道的每场最多点击一次明确的购票入口。提交订单由你完成。勾选「待付款时弹出」后，识别到官网待付款订单会前置该窗口，不会代付。");
-            d.Say("默认监听网页自行更新的内容。缺票刷新仅适用于确认活动且明确缺票的页面，间隔至少 60 秒。每轮最多监测 30 分钟。排队、登录、手动操作或访问异常会暂停或停止对应渠道。");
+            d.Say("点「重试间隔」可设置每个场次在当前页面内的检查间隔，默认 1 秒，可填 0.1 至 60 秒。缺票时刷新网页需单独开启，刷新间隔至少 60 秒。每轮最多监测 30 分钟。排队、登录、手动操作或访问异常会暂停或停止对应渠道。");
             d.Say("选择两天会各开一个活动窗口。检测到待付款后，同一日期的其他渠道停止监测，另一天继续。请保留购票窗口，手机和外部浏览器中的订单无法检测。");
             d.Field("4   验证与人工处理");
             d.Say("字符、滑块、点选等验证需本人完成。出现提醒后在原网页处理，再点「已处理，重新检查」。未能识别时点击「申请人工介入」。提醒只在本机显示，不会将验证码发给其他人。");

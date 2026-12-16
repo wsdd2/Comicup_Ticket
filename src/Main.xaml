@@ -4,7 +4,15 @@
  <Grid Height="73">
   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
    <Border Name="Mark" Width="38" Height="38" CornerRadius="11" Background="#10323E"><Canvas Width="26" Height="21" RenderTransformOrigin="0.5,0.5"><Canvas.RenderTransform><RotateTransform Angle="-13"/></Canvas.RenderTransform><Path Fill="#66EACF" Data="M 2,1 H24 Q26,1 26,3 V8 A3,3 0 0 0 26,14 V18 Q26,20 24,20 H2 Q0,20 0,18 V14 A3,3 0 0 0 0,8 V3 Q0,1 2,1Z"/><Path Data="M 17,2 V19" Stroke="#10323E" StrokeThickness="1.6" StrokeDashArray="1.4,1.5"/><Path Fill="#10323E" Data="M11,4 L6,12 H10 L9,17 L15,9 H11 Z"/></Canvas></Border>
-   <TextBlock Text="CP33 购票助手" FontSize="21" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+   <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+    <TextBlock Text="CP33 购票助手" FontSize="21" FontWeight="Bold"/>
+    <StackPanel Orientation="Horizontal">
+     <TextBlock x:Name="DeveloperCredit" Text="Developed by 蛋蛋喵/wsdd2" Style="{StaticResource Caption}" FontSize="12"/>
+     <Border Margin="10,0,5,0" Width="1" Height="11" Background="#C8D4DF" VerticalAlignment="Center"/>
+     <Button x:Name="Developer" Style="{StaticResource Link}" FontSize="12" Height="22" Padding="4,0"
+             Content="github.com/wsdd2  ↗" ToolTip="在浏览器中查看 蛋蛋喵/wsdd2 的 GitHub 主页"/>
+    </StackPanel>
+   </StackPanel>
   </StackPanel>
   <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
     <Ellipse Fill="#0FA68F" Width="7" Height="7" Margin="0,0,7,0"/>
@@ -78,11 +86,12 @@
     </Grid>
     <StackPanel Grid.Row="1" Orientation="Horizontal">
       <CheckBox x:Name="Auto" Content="自动进入选票页" ToolTip="识别到唯一的 CP33 购票入口后，每个渠道的每场最多点击一次。不会提交订单。"/>
-      <CheckBox x:Name="Retry" Margin="25,0,0,0" Content="缺票时每 60 秒刷新" ToolTip="仅刷新明确显示缺票的详情页，最多监测 30 分钟。手动操作、排队或验证时停止。"/>
+      <CheckBox x:Name="Retry" Margin="25,0,0,0" Content="缺票时刷新网页" ToolTip="仅在页面明确显示缺票时刷新网页，两次刷新至少间隔 60 秒。页面内的重试间隔可单独设置。"/>
       <CheckBox x:Name="Pay" Margin="25,0,0,0" Content="待付款时弹出" ToolTip="识别到官网待付款订单后前置该窗口。仍需本人提交订单并付款。"/>
       <CheckBox x:Name="Sound" Margin="25,0,0,0" Content="声音提醒"/>
     </StackPanel>
-    <TextBlock Grid.Row="1" Style="{StaticResource Caption}" HorizontalAlignment="Right" Text="请在平台确认订单并付款"/>
+    <Button Grid.Row="1" x:Name="RetryRate" HorizontalAlignment="Right" Style="{StaticResource Link}"
+            ToolTip="调整每个场次在已加载页面内检查票种和入口的间隔，范围 0.1 至 60 秒。"/>
    </Grid>
  </Border>
  <UniformGrid x:Name="Tasks" Columns="2" Visibility="Collapsed" Margin="-4,8,-4,0"/>

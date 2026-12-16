@@ -14,6 +14,7 @@ namespace Cp33 {
             public Button Badge;
             public bool Done,Busy,Day,Tier,Fired,Reloaded;
             public DateTimeOffset Opened,CheckAfter,RefreshAt;
+            public readonly System.Diagnostics.Stopwatch RetryClock=new System.Diagnostics.Stopwatch();
             public string Last="",Status="等待启动",Color="#087F71";
             public int Adjustments;
             public string Name=>Plan.Name(Site);
@@ -144,7 +145,26 @@ namespace Cp33 {
             }
             if(!HasPending(demo)&&!panes.Any(x=>x.Hold)&&runs.Count(r=>r.Page!=null && !r.Page.Touched)>=2)Arrange(false,demo);
         }
+        // Keep the countdown timer quiet between attempts, but wake it at the
+        // next per-window deadline even when the setting is below 120 ms.
+        private void ScheduleNextTick(){
+            if(quitting)return;
+            long delay=120;
+            if(Running && schedule.Fired){
+                foreach(var r in runs){
+                    if(r.Done||r.Busy||!r.RetryClock.IsRunning||r.Page==null||r.Page.Hold||!r.Page.Loaded)continue;
+                    long left=Config.RetryIntervalMs-r.RetryClock.ElapsedMilliseconds;
+                    if(left>0)delay=Math.Min(delay,left);
+                }
+            }
+            var interval=TimeSpan.FromMilliseconds(delay);
+            if(timer.Interval!=interval)timer.Interval=interval;
+        }
         private void Tick(){
+            ProcessTick();
+            ScheduleNextTick();
+        }
+        private void ProcessTick(){
             if(quitting)return;
             var now=Clock.Now;
             Main.T("Clock").Text=now.ToString("HH:mm:ss");
@@ -179,6 +199,7 @@ namespace Cp33 {
                 if(!demo && Find(p.Site,true)?.Hold==true)continue;
                 if(HasPending(demo,run.Plan.Day)){Finish(run,"同场已有待付款订单");continue;}
                 if(p.Touched){Finish(run,"已转为手动操作");continue;}
+                if(run.RetryClock.IsRunning && run.RetryClock.ElapsedMilliseconds<Config.RetryIntervalMs)continue;
                 if(!p.Loaded){
                     var from=p.Navigated>run.Opened?p.Navigated:run.Opened;
                     if((now-from).TotalSeconds>35)Finish(run,"网页加载超时，请手动检查");continue;
@@ -188,6 +209,16 @@ namespace Cp33 {
         }
         internal static bool ReloadAllowed(bool demo,bool first,bool sold,bool waiting,bool retry,bool interval,bool touched) =>
             !demo&&!touched && ((first && waiting) || (sold && retry && interval));
+        private void ShowWaiting(Run run,string code,bool changed=false) {
+            if(!changed && run.Last==code)return;
+            run.Last=code;
+            string period=RetryInterval.Seconds(Config.RetryIntervalMs)+" 秒重试";
+            string msg=code=="unknown"?"正在核对活动名称":code=="sold"?"暂时缺票 · "+period:
+                code=="presale"?"等待开售 · "+period:"监测中 · "+period;
+            Report(run,msg,"#008D79");
+            run.Page.Note(msg);
+            if(!changed)Log(run.Name+" · "+msg);
+        }
         private async void Check(Run run) {
             var page=run.Page;var s=page.Site;int rev=page.Revision;run.Busy=true;
             try {
@@ -200,6 +231,8 @@ namespace Cp33 {
                     if(!Active(run)||page.Hold||page.Touched)return;
                     Report(run,"正在识别购票入口","#087F71");
                 }
+                // Start-to-start timing on the loaded document. Busy prevents overlapping work.
+                run.RetryClock.Restart();
                 var code=await page.Inspect(Config,run.Day,run.Tier,true,run.Plan);
                 if(!Active(run)||page.Hold||page.Touched)return;
                 if(rev!=page.Revision) {
@@ -208,10 +241,11 @@ namespace Cp33 {
                     return;
                 }
                 var now=Clock.Now;
-                run.CheckAfter=now.AddMilliseconds((now-schedule.Target).TotalSeconds<20?370:1200);
                 if(code.StartsWith("verify-")){page.Request(code.Substring(7));return;}
                 if(code=="adjusted"){
                     if(++run.Adjustments>99){Finish(run,"无法确认张数，请手动检查");return;}
+                    run.Last="";
+                    run.RetryClock.Reset();
                     run.CheckAfter=now.AddMilliseconds(500);Report(run,"正在同步票数与人数");return;
                 }
                 if(code=="precheck"||code=="quantity"){
@@ -220,7 +254,9 @@ namespace Cp33 {
                 }
                 if(code=="pickedDay"||code=="pickedTier"){
                     if(code=="pickedDay")run.Day=true;else run.Tier=true;
+                    run.Last="";
                     Log(run.Name+(code=="pickedDay"?" · 已尝试选择场次。":" · 已尝试选择票档。"));
+                    run.RetryClock.Reset();
                     run.CheckAfter=now.AddMilliseconds(450);return;
                 }
                 if(code=="gate"){page.Request("unknown");return;}
@@ -237,17 +273,17 @@ namespace Cp33 {
                 }
                 bool first=scheduled && !run.Reloaded && page.Navigated<schedule.Target && (now-schedule.Target).TotalSeconds<4;
                 if(ReloadAllowed(demo,first,code=="sold",code=="presale",Config.Refresh,now>=run.RefreshAt,page.Touched)){
+                    run.Last="";
+                    run.RetryClock.Reset();
                     run.Reloaded=true;run.Day=run.Tier=false;run.RefreshAt=now.AddSeconds(60);page.Reload();Log(run.Name+" · 已刷新活动页。");return;
                 }
                 if(code=="unknown" && (now-page.Navigated).TotalSeconds>12) {
                     Finish(run,"无法确认 CP33 标题，请手动核对");return;
                 }
-                string msg=code=="unknown"?"正在核对活动名称":code=="sold"?(Config.Refresh?"暂时缺票 · 每 60 秒检查":"暂时缺票 · 监听页面变化"):
-                    code=="presale"?"等待开售 · 监听页面变化":"监测中 · 等待可用购票入口";
-                if(run.Last!=msg){run.Last=msg;Report(run,msg,"#008D79");page.Note(msg);Log(run.Name+" · "+msg);}
+                ShowWaiting(run,code);
             }catch(Exception) {
                 if(Active(run)&&rev==page.Revision)Finish(run,"页面识别失败，请手动操作");
-            }finally{run.Busy=false;}
+            }finally{run.Busy=false;ScheduleNextTick();}
         }
     }
 }
