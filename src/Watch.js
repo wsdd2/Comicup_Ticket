@@ -13,7 +13,7 @@
   };
   const available = e => visible(e) && !e.closest('form,header,footer,nav,[disabled],[aria-disabled="true"],[class*="disabled" i],[class*="sold-out" i],[class*="soldout" i],[class*="unavailable" i]') &&
       !e.matches('button[type="submit"],[form],input') && getComputedStyle(e).pointerEvents !== 'none' &&
-      getComputedStyle(e).cursor !== 'not-allowed' && !/无票|售罄|已售|缺货|不可选/.test(text(e));
+      getComputedStyle(e).cursor !== 'not-allowed' && !/无票|售罄|已售|缺货|不可选|已抢光|已售空|未开售|即将开售/.test(text(e));
   const note = e => {
     e.style.setProperty('outline','3px solid #00ad8b','important');
     e.style.setProperty('outline-offset','4px','important');
@@ -37,7 +37,7 @@
   if (has(/通道拥挤|请求过于频繁|操作太频繁|访问过于频繁|网络拥堵|访问受限|请求被拒绝|访问异常|安全检查|系统繁忙/)) return 'busy';
   if (has(/正在排队|排队中|前面还有.{0,9}人|等待验证|请完成验证|请先登录|请先登陆|请进行验证|请先答题|正在验证/) ||
       qs('input[type=password],iframe[src*="captcha"],[class*="geetest_panel"],[class*="captcha-dialog"]').some(visible)) return 'gate';
-  if (has(/提交订单|确认订单|去支付|立即支付|订单确认|确认支付|选择购票人|实名信息确认/)) return 'manual';
+  if (has(/提交订单|确认订单|去支付|立即支付|订单确认|确认支付|选择购票人|实名信息确认|待付款|待支付|收银台|付款成功|支付成功/)) return 'manual';
   if (has(/仅(?:支持|限|可在).{0,14}(?:APP|客户端).{0,10}(?:预约|购买|购票)|请(?:使用|前往|在).{0,13}(?:APP|客户端).{0,8}(?:购票|购买)/i)) return 'app';
   if (opt.test ? location.href!=='about:blank' : location.href!==opt.href) return 'changed';
   const title = [document.title,...qs('h1,h2,.product-info-name,.product-name,.event-title,.event-name,.project-title,.detail-title').filter(visible).map(text)].join(' ');
@@ -50,7 +50,8 @@
     .map(e=>e.closest('button,a,[role="button"],.product-buy,.buy-btn,.buy-button,.ticket-btn,.btn-buy,.btn')||e);
   const entries = [...new Set(buttons)].filter(e=>/^(立即购票|去购票|我要购票|选票|立即选票|在线购票|选座购票|购票|立即购买)$/.test(text(e)) && available(e));
   if(!entries.length && has(/即将开售|开售倒计时|未开售|开售提醒|暂未开票|暂未开售|距开售/))return 'presale';
-  if(!entries.length && has(/暂时售罄|已售罄|暂时无票|暂时缺票|暂时缺货|已抢光|已售完|缺票登记|售罄提醒|全部售罄|暂无余票|已售空/))return 'sold';
+  if(!entries.length && has(/暂时售罄|已售罄|暂时无票|暂时缺票|暂时缺货|已抢光|已售完|缺票登记|售罄提醒|全部售罄|暂无余票|已售空/) &&
+    !qs('.screen-item,.session-item,.date-item,.sku-item,.price-item,.ticket-item,.selectable-option').some(available))return 'sold';
   if(profile.login<0 || opt.people<1 || profile.people===0 || (profile.people>0&&profile.people!==opt.people) || opt.qty!==opt.people) {
     if(entries.length===1 && opt.act)note(entries[0]);
     return entries.length ? 'precheck' : 'watch';
@@ -58,35 +59,56 @@
   if(entries.length>1)return 'ambiguous';
   const options = qs('.selectable-option,.sku-item,.ticket-item,.screen-item,.price-item,.session-item,[role="radio"],.ticket-option,.ticket-type-item,.date-item,.select-item,.price-option,.screen-option')
     .filter(e=>visible(e) && text(e).length<90 && !/购买|订单|提交|支付|预订|预约|购票/.test(text(e)) && !e.closest('a,form'));
-  const isDate = e => /12[.\/月\-](?:26|27)(?!\d)/.test(text(e));
-  const choose = (candidates, field) => {
-    if(!candidates.length) return '';
-    const selected=e=>e.matches('[aria-checked="true"],[aria-selected="true"]') ||
-      /(^|[\s_-])(selected|active|checked|chosen)($|\s)/i.test(e.className);
-    const list = candidates.filter(available);
-    if(list.length!==1) return 'review';
-    const el = list[0];
-    if (selected(el)) return '';
-    if (opt[field] || !opt.act) return 'review';
+  const isDate = e => /(?:^|\D|2026)12[.\/月\-](?:26|27)(?!\d)/.test(text(e));
+  const selected=e=>e.matches('[aria-checked="true"],[aria-selected="true"],[aria-pressed="true"]') ||
+    /(^|[\s_-])(selected|active|checked|chosen)($|\s)/i.test(e.className);
+  const pick = (el, field) => {
+    if (selected(el))return '';
+    if (opt[field] || !opt.act)return 'review';
     note(el);
-    if (!safe(el)) return 'review';
+    if (!safe(el))return 'review';
     el.click();
     return field;
   };
-  if (opt.day && options.some(isDate)) {
-    const match=options.filter(e=>new RegExp('12[./月-]'+opt.day+'(?!\\d)').test(text(e)));
-    if(!match.length) return 'review';
-    const result=choose(match,'pickedDay');
-    if(result) return result;
+  const unavailable = list => list.some(e=>/即将开售|未开售/.test(text(e)))?'presale':'sold';
+  const dates=options.filter(isDate);
+  if(opt.day) {
+    // Explicit dates must match one visible session. Never fall back to a different day.
+    const found=dates.filter(e=>new RegExp('12[./月-]'+opt.day+'(?!\\d)').test(text(e)));
+    if(found.length!==1 || /12[./月-]26.*12[./月-]27|双日|通票/.test(text(found[0])))return 'review';
+    if(!available(found[0])&&!selected(found[0]))return unavailable(found);
+    if(!available(found[0]))return 'review';
+    const result=pick(found[0],'pickedDay');if(result)return result;
   }
-  if (opt.tier && options.some(e=>!isDate(e))) {
-    const target=slim(opt.tier).toLowerCase();
-    const match=options.filter(e=>!isDate(e) && text(e).toLowerCase().includes(target));
-    if(!match.length) return 'review';
-    const result=choose(match,'pickedTier');
-    if(result) return result;
-  }
-  if (options.length && ((opt.day && !options.some(isDate)) || (opt.tier && !options.some(e=>!isDate(e))))) return 'review';
+  const tiers=options.filter(e=>!isDate(e) &&
+    (e.matches('.sku-item,.ticket-item,.price-item,.ticket-option,.ticket-type-item,.price-option') ||
+      /(?:票|VIP|元|￥|¥)/i.test(text(e))) &&
+    !/(?:付款|预付|实名|协议|保险|配送|取票|发票|收货|退票|运费|票夹)/.test(text(e)));
+  const norm=s=>slim(s).normalize('NFKC').toLowerCase();
+  const strip=s=>norm(s).replace(/售罄|未开售|已售完|暂时缺票|已抢光|即将开售|无票|已售空|缺货/g,'');
+  const plain=s=>strip(s).replace(/(?:[¥￥]\d+(?:\.\d+)?元?|\d+(?:\.\d+)?元)/g,'').replace(/[()（）·\-—:：]+$/g,'').replace(/票$/,'');
+  const allowed=opt.tiers||[];
+  if(tiers.length){
+    let candidate;
+    const live=tiers.filter(available);
+    if(allowed.length){
+      const allMatches=[];
+      for(const label of allowed){
+        const key=norm(label);
+        const named=tiers.filter(e=>strip(text(e))===key || (!/[¥￥元]/.test(key)&&plain(key)&&plain(text(e))===plain(key)));
+        const matches=named.filter(available);
+        if(matches.length>1)return 'review';
+        if(matches.length===1){candidate=matches[0];break;}
+        allMatches.push(...named);
+      }
+      if(!candidate)return allMatches.length?unavailable(allMatches):'review';
+    } else {
+      if(!live.length)return unavailable(tiers);
+      candidate=live.find(selected)||live[0];
+    }
+    const result=pick(candidate,'pickedTier');if(result)return result;
+    if(tiers.some(e=>e!==candidate&&selected(e)))return 'review';
+  } else if(allowed.length)return 'review';
   if (!opt.cpp && entries.length===1) {
     // Adjust only the visible ticket stepper, never a form submission. Re-read after each change.
     const areas=qs('.ticket-count,.ticket-num,.quantity,.quantity-selector,.count-selector,.ticket-quantity,.sku-count,.number-selector,.product-count,.count-picker,.count-select,.num-picker,.van-stepper,.el-input-number,.ticket-number').filter(visible);
@@ -111,8 +133,7 @@
       if(!safe(adjust[0]))return 'quantity';
       group.dataset.cp33Step=key;adjust[0].click();return 'adjusted';
     }
-    if(opt.tier&&!options.some(e=>!isDate(e)))return 'review';
-    if(opt.day&&!options.some(isDate))return 'review';
+
   }
   if(entries.length>1) return 'ambiguous';
   if(entries.length===1) {

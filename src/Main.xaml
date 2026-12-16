@@ -71,19 +71,21 @@
     <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="36"/></Grid.RowDefinitions>
     <Grid>
      <StackPanel Orientation="Horizontal">
-      <TextBlock Text="选票偏好" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
+      <TextBlock Text="场次与票种" FontSize="15" FontWeight="Bold" VerticalAlignment="Center"/>
       <Button x:Name="Choice" Style="{StaticResource Link}" Content="不限场次 · 不限票档    编辑" Margin="11,0,0,0"/>
      </StackPanel>
      <Button x:Name="Plan" Style="{StaticResource Link}" HorizontalAlignment="Right" Content="定时设置"/>
     </Grid>
     <StackPanel Grid.Row="1" Orientation="Horizontal">
-      <CheckBox x:Name="Auto" Content="自动进入选票页" ToolTip="识别到唯一的 CP33 购票入口后，每个渠道最多点击一次。不会提交订单。"/>
+      <CheckBox x:Name="Auto" Content="自动进入选票页" ToolTip="识别到唯一的 CP33 购票入口后，每个渠道的每场最多点击一次。不会提交订单。"/>
       <CheckBox x:Name="Retry" Margin="25,0,0,0" Content="缺票时每 60 秒刷新" ToolTip="仅刷新明确显示缺票的详情页，最多监测 30 分钟。手动操作、排队或验证时停止。"/>
+      <CheckBox x:Name="Pay" Margin="25,0,0,0" Content="待付款时弹出" ToolTip="识别到官网待付款订单后前置该窗口。仍需本人提交订单并付款。"/>
       <CheckBox x:Name="Sound" Margin="25,0,0,0" Content="声音提醒"/>
     </StackPanel>
     <TextBlock Grid.Row="1" Style="{StaticResource Caption}" HorizontalAlignment="Right" Text="请在平台确认订单并付款"/>
    </Grid>
  </Border>
+ <UniformGrid x:Name="Tasks" Columns="2" Visibility="Collapsed" Margin="-4,8,-4,0"/>
  <Grid Margin="0,18,0,14">
   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
   <StackPanel VerticalAlignment="Center">

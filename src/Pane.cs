@@ -61,7 +61,7 @@ namespace Cp33 {
                     Button("扫码",()=>desk.Qr(Site,Window));
                 } else Button("打开活动页",()=>desk.OpenEvent(Site,true));
                 Button("浏览器打开",()=>Ui.Browse(login?site.Login():desk.Config.Address(site)));
-                if(!login)Button("停止监测",()=>desk.EndSite(Site,"已手动停止"));
+                if(!login)Button("停止监测",()=>desk.StopWindow(this,"已手动停止"));
             }
             var line=new DockPanel {Margin=new Thickness(13,3,13,8)};
             top.Children.Add(line);
@@ -125,8 +125,8 @@ namespace Cp33 {
                         if(!Login)desk.ReportFailure(this,reason);
                         return;
                     }
-                    Failed=false;Loaded=true;Navigated=Clock.Now;
-                    Note(Demo?"模拟活动页，不会访问购票网站":Login?
+                    Failed=false;Loaded=true;Navigated=Clock.Now;MarkTarget();
+                    Note(Pending?"待付款 · 请核对日期和金额后手动付款。":Demo?"模拟活动页，不会访问购票网站":Login?
                         "请使用平台提供的登录方式。平台许可时，下次自动沿用登录状态。":
                         (Site==Site.Bili && Site.Detail(Source)==null?"搜索 CP33，打开详情后点「设为目标」。":"请核对活动名称、场次及票档。"));
                     if(searchWhenReady && !Login && !Demo && IsHome) {searchWhenReady=false;FillSearch();}
@@ -196,16 +196,17 @@ namespace Cp33 {
             }
             if(!Closed&&IsHome)Note("请在会员购搜索 CP33，进入详情后点「设为目标」。");
         }
-        public async Task<string> Inspect(Settings config,bool pickDay,bool pickTier,bool act=true) {
+        public async Task<string> Inspect(Settings config,bool pickDay,bool pickTier,bool act=true,SessionPlan session=null) {
+            var current=session??config.Plans()[0];
             int count=Demo?2:desk.CountFor(Site);
-            var opt=new {test=Demo, cpp=Site==Site.Cpp,href=Source,day=config.Day,tier=Site==Site.Bili?config.BiliTier:config.Tier,act,
+            var opt=new {test=Demo, cpp=Site==Site.Cpp,href=Source,day=current.Day,tiers=current.Options(Site),act,
                 auto=config.Enter,pickedDay=pickDay,pickedTier=pickTier, people=count,qty=Site==Site.Bili && config.BiliQuantity>0?config.BiliQuantity:count};
             var code="(()=>{const c="+challenge+";if(c)return 'verify-'+c;const profile="+account+";return "+watch.Replace("/*OPTIONS*/",Pack.Json.Serialize(opt))+";})()";
             var result=await Browser.ExecuteScriptAsync(code);
             return Pack.Json.Deserialize<string>(result)??"unknown";
         }
-        public static string DemoPage(Site site) {
-            string label=site.Label();
+        public string DemoPage(Site site) {
+            string label=Display;
             return @"<!doctype html><meta charset='utf-8'><title>CP33 离线演练</title>
 <style>*{box-sizing:border-box}body{background:#f0f6f9;color:#152e42;margin:0;font:15px 'Microsoft YaHei UI'}
 main{background:white;padding:30px;max-width:540px;margin:40px auto;border:1px solid #dce5ea;border-radius:20px}
@@ -219,14 +220,20 @@ button{font:inherit;border:1px solid #b9ced8;background:white;padding:10px 15px;
 <p>场次</p><div><button class='screen-item'>12月26日</button><button class='screen-item'>12月27日</button></div>
 <p>票档</p><div><button class='sku-item'>普通票</button><button class='sku-item'>VIP 票</button></div>
 <p>已预填 2 位购票人</p><section class='quantity'>票数　<button class='minus' onclick='change(-1)'>−</button><span class='num'>1</span>　<button class='plus' onclick='change(1)'>+</button></section>
-<button disabled id='buy'>即将开售</button><small>演练不登录、不联网购票，也不会产生任何订单。</small></main>
+<button disabled id='buy'>即将开售</button><small>演练不登录、不联网购票，也不会产生任何订单。</small>
+<section id='demoOrder' hidden><p>确认订单（演练）</p><button onclick='showPending()'>模拟提交订单</button></section></main>
 <script>function change(v){const n=document.querySelector('.num');n.innerText=Math.max(1,Math.min(2,Number(n.innerText)+v))}
 const box=document.getElementById('challenge');
 function test(i){box.hidden=false;box.querySelector('strong').textContent=['请输入图形验证码','请拖动滑块完成拼图','请选出所有包含红绿灯的图片','请完成安全验证'][i];
 box.querySelector('p').innerHTML=['<i style=\'display:inline-block;transform:skew(-20deg) rotate(-6deg);letter-spacing:6px;font-size:24px\'>F7wQ</i>','<input type=range aria-label=演示>','🚦　🚗　🌲　🚦','本例演示不明确的验证提示。'][i];}
 function endTest(){box.hidden=true;box.querySelector('strong').textContent='';box.querySelector('p').innerHTML=''}
 for(const b of document.querySelectorAll('div button'))b.onclick=()=>{for(const it of b.parentElement.children)it.classList.remove('selected');b.classList.add('selected')};
-const b=document.getElementById('buy');b.onclick=()=>{b.disabled=true;b.textContent='演练完成 · 请手动核对订单'};
+function showPending(){
+ const picked=Array.from(document.querySelectorAll('.selected')).map(el=>el.innerText).join(' · ');
+ document.querySelector('main').innerHTML='<b>本地演练 · 无真实交易</b><h1>CP33 演练收银台</h1><p>'+picked+'</p><h2>订单待付款</h2><p>应付金额 ¥0.00</p><p>已模拟生成待付款订单，请检查对应窗口是否弹出。</p><button onclick=finishDemo()>模拟支付完成</button>';
+}
+function finishDemo(){document.querySelector('main').innerHTML='<b>本地演练</b><h1>支付成功</h1><p>未产生真实订单或扣款。</p>'}
+const b=document.getElementById('buy');b.onclick=()=>{b.disabled=true;b.textContent='演练完成 · 请手动核对订单';const order=document.getElementById('demoOrder');order.hidden=false;order.scrollIntoView({block:'nearest'})};
 window.openDemo=()=>{b.disabled=false;b.textContent='立即购票'}</script>";
         }
     }

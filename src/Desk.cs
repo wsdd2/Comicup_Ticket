@@ -60,11 +60,13 @@ namespace Cp33 {
             }
             Main.C("Auto").IsChecked=Config.Enter;
             Main.C("Retry").IsChecked=Config.Refresh;
+            Main.C("Pay").IsChecked=Config.ShowPayment;
+            Main.C("Pay").Click+=(o,e)=>{Config.ShowPayment=Main.C("Pay").IsChecked==true;Save();};
             Main.C("Sound").IsChecked=Config.Sound;
             foreach(var box in new[]{"Auto","Retry","Sound"}) Main.C(box).Click+=(o,e)=>{
                 Config.Enter=Main.C("Auto").IsChecked==true;Config.Refresh=Main.C("Retry").IsChecked==true;Config.Sound=Main.C("Sound").IsChecked==true;Save();};
             Main.Click("BothLogin",()=>{foreach(var s in Enabled)OpenLogin(s); Arrange(true);});
-            Main.Click("Arrange",()=>Arrange(false));
+            Main.Click("Arrange",()=>Arrange(false,demo && panes.Any(p=>p.Demo)));
             Main.Click("SetTime",SetTime);Main.Click("Plan",Intervention);
             Main.Click("Choice",Preferences);
             Main.Click("News",()=>Ui.Browse(Routes.News));
@@ -96,7 +98,9 @@ namespace Cp33 {
         private void State(Site s,string text,string color="#72849A") {
             var card=cards[s];
             var alert=panes.FirstOrDefault(x=>x.Site==s && x.Hold);
-            if(alert!=null){text=Pane.Describe(alert.Kind)+" · 点击处理";color="#BF6811";}
+            var payment=panes.FirstOrDefault(p=>p.Site==s && p.Pending);
+            if(payment!=null){text=(payment.Demo?"演练 · ":"")+(payment.Plan?.Label()??"本场")+"待付款 · 点击查看";color="#DC660B";}
+            else if(alert!=null){text=Pane.Describe(alert.Kind)+" · 点击处理";color="#BF6811";}
             card.T("Status").Text=text;card.T("Status").ToolTip=text+"（点击查看窗口）";
             card.N<Ellipse>("Signal").Fill=Ui.Color(color);
         }
@@ -132,24 +136,31 @@ namespace Cp33 {
             }
         }
         private void FocusSite(Site s){
-            var p=panes.FirstOrDefault(x=>x.Site==s&&x.Hold)??panes.LastOrDefault(x=>x.Site==s);
+            var p=panes.FirstOrDefault(x=>x.Site==s&&x.Pending)??panes.FirstOrDefault(x=>x.Site==s&&x.Hold)??panes.LastOrDefault(x=>x.Site==s);
             if(p!=null)p.Window.Front();else OpenEvent(s,true);
         }
         private Pane Find(Site s,bool login,bool demo=false) => panes.FirstOrDefault(p=>p.Site==s && p.Demo==demo && p.Login==login && !p.Closed);
-        private Pane NewPane(Site s,bool login,bool demo,string dest){
+        private Pane FindSession(Site s,bool practice,string day) {
+            var options=panes.Where(p=>p.Site==s && !p.Login && !p.Closed && p.Demo==practice && !p.Pending && !p.CompletedPayment);
+            return options.FirstOrDefault(p=>p.Plan?.Day==day)??options.FirstOrDefault(p=>p.Plan==null);
+        }
+        private Pane NewPane(Site s,bool login,bool demo,string dest,SessionPlan plan=null){
             var p=new Pane(this,s,login,demo,dest,System.IO.Path.Combine(folder,demo?"Practice":"Profiles",s.ToString()));
+            p.SetPlan(plan);
             panes.Add(p);p.Window.Show();
-            Log(s.Label()+(demo?" 已打开离线演练。":login?" 已打开独立登录窗口。":" 已打开官方页面。"));
+            Log(p.Display+(demo?" 已打开离线演练。":login?" 已打开独立登录窗口。":" 已打开官方页面。"));
             return p;
         }
         private void OpenLogin(Site s){
             var p=Find(s,true)??NewPane(s,true,false,s.Login());
             p.Window.Front();
         }
-        internal Pane OpenEvent(Site s,bool front,bool demo=false) {
-            var p=Find(s,false,demo);
+        internal Pane OpenEvent(Site s,bool front,bool demo=false,SessionPlan plan=null) {
+            var p=plan==null?Find(s,false,demo):FindSession(s,demo,plan.Day);
             string url=Config.Address(s);
-            if(p==null)p=NewPane(s,false,demo,url);
+            if(p==null)p=NewPane(s,false,demo,url,plan);
+            else if(plan!=null) p.SetPlan(plan);
+            else if(p.Pending){p.Window.Front();return p;}
             else if(!demo && !Running && front && !p.Hold && p.Ready && p.Loaded && s.Detail(p.Source)!=url && url!=Routes.Mall) {
                 if(MessageBox.Show(p.Window,"当前窗口已离开目标活动。回到活动页可能会中断当前流程，是否返回？","打开活动",MessageBoxButton.YesNo)==MessageBoxResult.Yes)p.Navigate(url);
             }
@@ -159,45 +170,53 @@ namespace Cp33 {
             panes.Remove(p);
             if(quitting)return;
             UpdateRequests();
-            if(!p.Login && Matching(p))EndSite(p.Site,"窗口已关闭");
+            if(RunFor(p)!=null)PaintRun(RunFor(p));
+            if(!p.Login && Matching(p))StopWindow(p,"窗口已关闭");
             else if(!Running)DefaultState(p.Site);
         }
         internal void ReportFailure(Pane p,string msg){
-            if(Matching(p))EndSite(p.Site,msg);
+            if(Matching(p))StopWindow(p,msg);
             else {State(p.Site,msg,"#BC5337");Log(p.Site.Label()+" · "+msg);}
         }
         internal void Interact(Pane p) {
-            if(Matching(p))EndSite(p.Site,"已转为手动操作");
+            if(Matching(p))StopWindow(p,"已转为手动操作");
         }
         internal void Notify(Pane p,string kind,bool initial) {
             if(quitting)return;
             State(p.Site,kind,"#D78A23");
             UpdateRequests();
-            Log(p.Site.Label()+" · "+kind+"，请到原窗口处理。");Ring();
+            if(RunFor(p)!=null)PaintRun(RunFor(p));
+            Log(p.Display+" · "+kind+"，请到原窗口处理。");Ring();
             if(initial)p.Window.Front();
         }
         internal void Resolved(Pane p,bool resume) {
             UpdateRequests();
-            if(Matching(p)) {
-                if(resume){State(p.Site,"正在重新检查","#008D79");runs[p.Site].Last="";runs[p.Site].CheckAfter=Clock.Now;}
-                else EndSite(p.Site,"已转为手动操作");
+            var run=RunFor(p);
+            if(run!=null)PaintRun(run);
+            if(Active(run)) {
+                if(resume){Report(run,"正在重新检查");run.Last="";run.CheckAfter=Clock.Now;}
+                else Finish(run,"已转为手动操作");
             }else if(!Running)DefaultState(p.Site);
-            else if(p.Login&&runs.ContainsKey(p.Site))State(p.Site,runs[p.Site].Done?"已结束监测":"任务运行中");
-            Log(p.Site.Label()+(resume?" · 已重新检查，请以平台结果为准。":" · 接下来请手动操作。"));
+            else if(p.Login)State(p.Site,"登录窗口已处理");
+            Log(p.Display+(resume?" · 已重新检查，请以平台结果为准。":" · 接下来请手动操作。"));
         }
         private void Arrange(bool logins,bool demoOnly=false) {
 #if TESTS
             if (demoOnly) return;
 #endif
             var windows=panes.Where(p=>!p.Closed && p.Login==logins && (demoOnly?p.Demo:!p.Demo)).ToList();
+            if(!logins && runs.Any(r=>r.Page!=null && !r.Page.Closed && r.Page.Demo==demoOnly))
+                windows=runs.Select(r=>r.Page).Where(p=>p!=null&&!p.Closed && p.Demo==demoOnly).Distinct().ToList();
             if(!windows.Any()&&!logins&&!demoOnly)windows=panes.Where(x=>!x.Closed).ToList();
             if(windows.Count==0){ Log("请先打开登录窗口或活动页。");return; }
             var r=SystemParameters.WorkArea;
-            int count=Math.Min(2,windows.Count);
+            int count=windows.Count,columns=Math.Min(2,count), rows=(count+columns-1)/columns;
+            double dx=Math.Max(0,(r.Width-Math.Max(425,r.Width/columns))/Math.Max(1,columns-1));
+            double dy=Math.Max(0,(r.Height-Math.Max(390,r.Height/rows))/Math.Max(1,rows-1));
             for(int i=0;i<count;i++) {
                 var w=windows[i].Window;
-                w.WindowState=WindowState.Normal;w.Width=r.Width/count;w.Height=r.Height;
-                w.Left=r.Left+i*w.Width;w.Top=r.Top;w.Front();
+                w.WindowState=WindowState.Normal;w.Width=r.Width/columns;w.Height=r.Height/rows;
+                w.Left=r.Left+(i%columns)*dx;w.Top=r.Top+(i/columns)*dy;w.Front();
             }
         }
     }

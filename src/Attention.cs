@@ -75,6 +75,8 @@ namespace Cp33 {
                 if(Closed||rev!=Revision||Hold)return;
                 if(key=="")muted="";
                 else if(key!=muted)Request(key);
+                if(!Login && !Hold && !Closed && rev==Revision)await CheckPayment();
+                if(Closed || rev!=Revision || Pending || CompletedPayment)return;
                 if(!Demo && !Hold && (profileRevision!=Revision || Clock.Now>=nextProfile)) {
                     profileRevision=Revision;
                     nextProfile=Clock.Now.AddSeconds(Login?4:12);

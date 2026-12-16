@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web;
 using System.Web.Script.Serialization;
@@ -59,14 +60,39 @@ namespace Cp33 {
         }
     }
 
+    internal sealed class SessionPlan {
+        public string Day="", Cpp="", Bili="";
+        public string Label() => Day==""?"跟随页面":"12 月 "+Day+" 日";
+        public string Name(Site site) => site.Label()+" · "+Label();
+        public string[] Options(Site site) => Split(site==Site.Cpp?Cpp:Bili);
+        public static string[] Split(string input) => Regex.Split(input??"", @"[,，、;；\r\n]+")
+            .Select(v=>v.Trim()).Where(v=>v.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        public static bool Valid(SessionPlan[] sessions){
+            return sessions!=null && sessions.Length>=1 && sessions.Length<=2 &&
+                sessions.All(p=>p!=null && (p.Day=="26"||p.Day=="27"||(p.Day==""&&sessions.Length==1)) &&
+                    new[]{p.Cpp,p.Bili}.All(v=>v!=null && v.Length<=160 && (v==""||Split(v).Length>0))) &&
+                sessions.Select(p=>p.Day).Distinct().Count()==sessions.Length;
+        }
+    }
+
     internal class Settings {
         public bool CppOn=true, BiliOn=true, Sound=true;
         public bool Enter=false, Refresh=false;
         public string Sale="", Bili="", Day="", Tier="", BiliTier="";
         public int BiliQuantity=0;
+        public SessionPlan[] Sessions;
+        public bool ShowPayment=true;
+        // Old plans used a single date and one filter per channel.
+        public SessionPlan[] Plans() => Sessions??new[]{new SessionPlan{Day=Day,Cpp=Tier,Bili=BiliTier}};
+        public void SetPlans(SessionPlan[] choices) {
+            if(!SessionPlan.Valid(choices))throw new InvalidDataException("场次或票种设置无效。");
+            Sessions=choices;
+            Day=choices[0].Day;Tier=choices[0].Cpp;BiliTier=choices[0].Bili;
+        }
         public string Address(Site s) => s==Site.Cpp ? Routes.Cpp : string.IsNullOrEmpty(Bili) ? Routes.Mall : Bili;
         public bool Enabled(Site s) => s==Site.Cpp ? CppOn : BiliOn;
         internal void Validate() {
+            if(Sessions!=null && !SessionPlan.Valid(Sessions))throw new InvalidDataException("场次设置无效。");
             Bili=Routes.ReadBili(Bili)??"";
             if(!Clock.Parse(Sale).HasValue) Sale="";
             if(Day!="26" && Day!="27") Day="";

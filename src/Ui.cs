@@ -105,6 +105,9 @@ namespace Cp33 {
         public T Add<T>(T e) where T:UIElement { Body.Children.Add(e);return e; }
         public void Say(string s) {Add(Ui.Label(s));}
         public void Field(string name) { var t=Add(Ui.Label(name,14,"#132E45"));t.FontWeight=FontWeights.Bold;t.Margin=new Thickness(0,14,0,4); }
+#if TESTS
+        internal static Action<Dialog> TestDialog;
+#endif
         public void Show(Func<bool> ok=null,string label="保存",Button extra=null) {
             Error.Visibility=Visibility.Collapsed;Add(Error);
             var buttons=Add(new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,18,0,0)});
@@ -114,6 +117,9 @@ namespace Cp33 {
                 if(ok==null || ok())View.Close();else Error.Visibility=Visibility.Visible;
             },"Primary");
             primary.Height=36; primary.MinWidth=88;primary.IsDefault=true;buttons.Children.Add(primary);
+#if TESTS
+            if(TestDialog!=null){TestDialog(this);return;}
+#endif
             View.ShowDialog();
         }
     }

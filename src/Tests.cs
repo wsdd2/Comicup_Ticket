@@ -164,6 +164,101 @@ namespace Cp33 {
             Assert(desk.Windows.All(w=>w.Loaded), "demo can reopen both profiles");
             foreach(var w in desk.Windows)Assert(await w.Browser.ExecuteScriptAsync("document.getElementById('buy').disabled")=="true","canceled demo did not fire");
         }
+        static async Task Multiple(Desk desk,string dir) {
+            var cfg=desk.Config;
+            Assert(cfg.Plans().Length==1 && cfg.Plans()[0].Day=="27" && cfg.Plans()[0].Bili=="VIP","legacy plan retained");
+            Assert(!SessionPlan.Valid(new SessionPlan[0]) &&
+                !SessionPlan.Valid(new[]{new SessionPlan{Day="26"},new SessionPlan{Day="26"}}) &&
+                !SessionPlan.Valid(new[]{new SessionPlan{Day=""},new SessionPlan{Day="27"}}),"reject duplicate or mixed days");
+            var settings=new[]{new SessionPlan{Day="26",Cpp="普通票，VIP票"},new SessionPlan{Day="27",Bili="VIP",Cpp="VIP票"}};
+            cfg.SetPlans(settings);
+            var path=Path.Combine(dir,"dual-plan.json");cfg.Save(path);
+            var back=Settings.Load(path);
+            Assert(back.Plans().Length==2 && back.Plans()[0].Options(Site.Cpp).Length==2 &&
+                back.Plans()[0].Bili=="" && back.Plans()[1].Bili=="VIP" && back.ShowPayment,"multi-day preferences survive restart");
+            var dialog=new Dialog(desk.Main,"场次与票种",628);
+            var editor=new SessionEditor(dialog,back.Plans(),new[]{"普通票","VIP票"});
+            Assert(editor.Read(out var parsed,out var error) && parsed[0].Cpp=="普通票，VIP票" && parsed[1].Day=="27","settings editor retains day-specific choices");
+            dialog.View.Close();
+            Dialog.TestDialog=popup=>{
+                var view=(System.Windows.Controls.ScrollViewer)popup.View.Content;
+                view.Background=Brushes.White;
+                view.Measure(new Size(610,double.PositiveInfinity));
+                view.Arrange(new Rect(0,0,610,view.DesiredSize.Height));
+                Render(view,Path.Combine(dir,"editor.png"));popup.View.Close();
+            };
+            desk.Preferences();Dialog.TestDialog=null;
+            Assert(File.Exists(Path.Combine(dir,"editor.png")),"render configured dual session dialog");
+            desk.ResetCheck(Site.Bili);
+            cfg.Enter=true;cfg.ShowPayment=true;
+            desk.Main.C("Auto").IsChecked=true;
+            desk.Begin(true,true);
+            Assert(desk.Windows.Length==4,"two platforms by two dates");
+            var windows=desk.Windows;
+            Pane Lookup(Site site,string day)=>windows.Single(w=>w.Site==site && w.Plan.Day==day);
+            var a=Lookup(Site.Cpp,"26");var b=Lookup(Site.Bili,"26");var c=Lookup(Site.Cpp,"27");var d=Lookup(Site.Bili,"27");
+            await Until(()=>windows.All(w=>w.Loaded||w.Failed),16000);
+            Assert(windows.All(w=>w.Loaded)&&windows.Select(w=>w.Display).Distinct().Count()==4,"four separate ready windows");
+            Assert(windows.Select(w=>w.Browser.CoreWebView2.Environment.UserDataFolder).Distinct().Count()==2 &&
+                a.Browser.CoreWebView2.Environment.UserDataFolder==c.Browser.CoreWebView2.Environment.UserDataFolder,"same platform shares its profile");
+            // One date on one platform is sold out. The other has a disabled first choice.
+            await a.Browser.ExecuteScriptAsync("document.querySelector('.sku-item').disabled=true");
+            await b.Browser.ExecuteScriptAsync("document.querySelectorAll('.sku-item').forEach(x=>x.disabled=true)");
+            c.Request("manual");
+            await Until(()=>!desk.Main.T("Phase").Text.Contains("8 秒"),13000);
+            await Task.Delay(2950);
+            var summary="Array.from(document.querySelectorAll('.selected')).map(e=>e.innerText).join('|')";
+            string r1=await a.Browser.ExecuteScriptAsync(summary);
+            string r2=await d.Browser.ExecuteScriptAsync(summary);
+            Console.WriteLine("session A: "+r1+"; session D: "+r2);
+            Assert(r1.Contains("26")&&r1.Contains("VIP"),"fallback to second allowed live type");
+            Assert(r2.Contains("27")&&r2.Contains("VIP"),"second date selected independently");
+            Assert(c.Hold && desk.Running && b.TestStatus.Contains("缺票"),"hold one, keep unavailable date under watch");
+            Assert(!a.Pending && !d.Pending,"order confirmation is not pending payment");
+            a.Window.WindowState=WindowState.Minimized;
+            await a.Browser.ExecuteScriptAsync("showPending()");
+            await Until(()=>a.Pending,4000);
+            Assert(a.Window.WindowState!=WindowState.Minimized && a.Window.Title.Contains("待付款") && a.Alerts==1,"payment restores original minimized pane");
+            Assert(b.TestStatus.Contains("同场")&&c.Hold&&desk.Running,"payment stops only matching date across sites");
+            await Task.Delay(1200);
+            Assert(a.Alerts==1,"no repeat foreground on same order");
+            Render((FrameworkElement)desk.Main.Content,Path.Combine(dir,"sessions.png"));
+            c.Recheck();
+            await Until(()=>!desk.Running,5000);
+            Assert((await c.Browser.ExecuteScriptAsync(summary)).Contains("27"),"other date completes after resume");
+            await d.Browser.ExecuteScriptAsync("showPending()");
+            await Until(()=>d.Pending,3000);
+            Assert(a.Pending && d.Pending && d.OrderDay=="27","late pending order after run and multiple outstanding dates");
+            await a.Browser.ExecuteScriptAsync("finishDemo()");
+            await Until(()=>!a.Pending,3200);
+            Assert(a.CompletedPayment && !a.Pending && d.Pending,"only paid window is cleared");
+            await d.Browser.ExecuteScriptAsync("document.querySelector('main').innerHTML='<h1>订单已取消</h1>'");
+            await Until(()=>!d.Pending,3200);
+            Assert(d.CompletedPayment,"expired order removed");
+            async Task<string> Mock(string html) {
+                await c.Browser.ExecuteScriptAsync("document.body.innerHTML="+Pack.Json.Serialize(html));
+                return await c.PaymentSignal();
+            }
+            Assert(await Mock("<h1>确认订单</h1><p>应付金额￥20</p><button>提交订单</button>")=="","no payment for checkout");
+            Assert(await Mock("<h1>我的订单</h1>待付款<button>去支付</button>")=="","no payment on list page");
+            Assert(await Mock("<h1>购票须知</h1>待支付 应付金额 10")=="","no education text false positive");
+            Assert(await Mock("<h1>已支付</h1><p>订单号 33334444</p>")=="paid","completed order recognized");
+            Assert(await Mock("<h1>订单已超时</h1>待支付 应付金额 10")=="expired","expired order wins");
+            Assert(await Mock("<h1>确认订单</h1><button>立即支付</button>")=="","bare pay button not enough");
+            async Task<string> TierCheck(string html,string allowed,string day="") {
+                await c.Browser.ExecuteScriptAsync("document.body.innerHTML="+Pack.Json.Serialize(html+"<button>立即购票</button>"));
+                return await c.Inspect(cfg,false,false,true,new SessionPlan{Day=day,Cpp=allowed});
+            }
+            string one="<button class='sku-item'>普通票</button>";
+            string two="<button disabled class='sku-item'>VIP票</button>";
+            Assert(await TierCheck(one+two,"VIP")=="sold","restricted ticket never falls through to unrelated type");
+            Assert(await TierCheck(one,"VIP")=="review","unknown named type requires review");
+            Assert(await TierCheck("<button class='sku-item'>SVIP票</button>","VIP")=="review","VIP never matches SVIP");
+            Assert(await TierCheck(two+one,"")=="pickedTier","any type skips disabled types");
+            Assert(await TierCheck(one+one,"普通票")=="review","multiple ambiguous matches require manual confirmation");
+            Assert(await TierCheck(one,"普通票","26")=="review","missing date never silently uses default");
+            Assert(await TierCheck("<button class='screen-item'>12月27日</button>"+one,"","26")=="review","day mismatch blocks action");
+        }
         static async Task Public(Desk desk) {
             foreach(var s in new[]{Site.Cpp,Site.Bili})desk.TestLogin(s);
             var mall=desk.OpenEvent(Site.Bili,false);
@@ -196,7 +291,7 @@ namespace Cp33 {
                         Render((FrameworkElement)desk.Main.Content,Path.Combine(dir,"preview.png"));
                         MakeIcon(desk.Main.N<FrameworkElement>("Mark"),dir);
                         Console.WriteLine("rendered "+desk.Main.ActualWidth+"x"+desk.Main.ActualHeight);
-                        if(args.Contains("simulate"))await Simulate(desk,dir);
+                        if(args.Contains("simulate")){await Simulate(desk,dir);await Multiple(desk,dir);}
                         if(args.Contains("public"))await Public(desk);
                         Console.WriteLine("PASS "+count);
                     }catch(Exception err){Console.WriteLine(err);Console.WriteLine("Last: "+desk.Main.T("Last").Text);code=1;}

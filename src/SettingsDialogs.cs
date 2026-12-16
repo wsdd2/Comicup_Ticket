@@ -30,7 +30,7 @@ namespace Cp33 {
             if(Config.Bili!=url)ResetCheck(Site.Bili);
             Config.Bili=url;Save();Refresh();DefaultState(Site.Bili);Log(url==""?"会员购已恢复搜索入口。":"已保存会员购项目，请确认标题为 CP33。");
             var p=Find(Site.Bili,false);
-            if(p!=null&&!p.Hold&&!p.Touched&&p.Ready&&Site.Bili.Detail(p.Source)!=url)p.Navigate(Config.Address(Site.Bili));
+            if(p!=null&&!p.Hold&&!p.Pending&&!p.Touched&&p.Ready&&Site.Bili.Detail(p.Source)!=url)p.Navigate(Config.Address(Site.Bili));
         }
         internal void UseCurrent(Pane p) {
             var url=Site.Bili.Detail(p.Source);
@@ -50,29 +50,13 @@ namespace Cp33 {
             d.Say("二维码由本机生成，只包含公开网址。手机端需单独登录。");
             d.Show(extra:Ui.Button("复制链接",()=>Ui.Copy(url)));
         }
-        private async void Preferences(){
+        internal async void Preferences(){
             var p=Find(Site.Bili,false);
             if(p!=null && p.Loaded && Site.Bili.Detail(p.Source)==Config.Bili)await RefreshAccount(p);
             if(quitting || Running)return;
-            var d=new Dialog(Main,"选票偏好",525);
-            d.Say("可在开票前保存偏好。登录并核对购票人后，仅在页面存在唯一可用选项时尝试预选。");
-            d.Field("场次");
-            var row=d.Add(new StackPanel{Orientation=Orientation.Horizontal});
-            var any=new RadioButton{Content="不限场次",IsChecked=Config.Day=="",Margin=new Thickness(0,6,14,6)};
-            var d1=new RadioButton{Content="12 月 26 日",IsChecked=Config.Day=="26",Margin=new Thickness(0,6,14,6)};
-            var d2=new RadioButton{Content="12 月 27 日",IsChecked=Config.Day=="27",Margin=new Thickness(0,6,0,6)};
-            row.Children.Add(any);row.Children.Add(d1);row.Children.Add(d2);
-            d.Field("ALLCPP 票档关键词（可选）");
-            var text=d.Add(new TextBox{Text=Config.Tier,MaxLength=24});
-            d.Field("B 站会员购  ·  预选票种");
-            var ticket=d.Add(new TextBox{Text=Config.BiliTier,MaxLength=24});
-            var labels=checks[Site.Bili].Tiers;
-            var list=d.Add(new WrapPanel{Margin=new Thickness(0,6,0,0)});
-            foreach(var label in (labels.Length>0?labels:new[]{"普通票","VIP"})) {
-                var b=Ui.Button(label,()=>ticket.Text=label,"Link");b.MaxWidth=205;list.Children.Add(b);
-            }
-            d.Say(labels.Length>0?"已从活动页提取候选票种，包含未开售的票档。请核对票价和日期。":"上方为示例关键词，不代表本届实际票种。可输入官方票档原文，留空不预选。");
-            d.Field("B 站会员购  ·  购票张数");
+            var d=new Dialog(Main,"场次与票种",628);
+            var editor=new SessionEditor(d,Config.Plans(),checks[Site.Bili].Tiers);
+            d.Field("B 站会员购  ·  每场购票张数");
             var qty=d.Add(new TextBox{MaxLength=2,Text=Config.BiliQuantity==0?"":Config.BiliQuantity.ToString()});
             var status=d.Add(Ui.Label(""));
             Action update=()=>{
@@ -93,9 +77,9 @@ namespace Cp33 {
                 if(target>0&&CountFor(Site.Bili)>0&&CountFor(Site.Bili)!=target){
                     d.Error.Text="指定张数须与已核对的购票人数相等。";return false;
                 }
-                Config.Day=d1.IsChecked==true?"26":d2.IsChecked==true?"27":"";
-                Config.Tier=text.Text.Trim();Config.BiliTier=ticket.Text.Trim();Config.BiliQuantity=target;
-                Save();Refresh();SyncLabel(Site.Bili);Log("已保存两个平台的场次及票种偏好。");return true;
+                if(!editor.Read(out var plans,out var error)){d.Error.Text=error;return false;}
+                Config.SetPlans(plans);Config.BiliQuantity=target;
+                Save();Refresh();SyncLabel(Site.Bili);Log("已保存 "+plans.Length+" 个场次的票种偏好。");return true;
             });
         }
         private void SetTime(){SetTimeDialog();}
@@ -145,9 +129,10 @@ namespace Cp33 {
             d.Field("2   确认目标");
             d.Say("ALLCPP 已绑定活动 7454。会员购请点「查找 CP33」，在会员购搜索并打开本届详情页，然后点「设为目标」。也可填写官方详情链接。「手机打开」二维码只传公开网址，不能用来登录。");
             d.Field("3   定时或立即监测");
-            d.Say("在「选票偏好」中提前填写场次和两边的票种。B 站票数留空时跟随已核对人数。人数为零、未核验或张数不符时不会自动选票。仅在网页可识别且可选时尝试预选，无法核对张数请手动操作。");
-            d.Say("按官方开票时间设置并启动。勾选自动进入时，每个渠道最多点击一次明确的购票入口。系统不会代为提交订单或支付。");
+            d.Say("点「场次与票种」勾选一天或两天。每个日期、每个平台分别选择不限票种，或按优先级填写票种，用逗号分隔。不限时优先保留已选项，否则按页面顺序选择第一个可用票种。B 站票数留空时跟随已核对人数。人数为零、未核验或张数不符时不会自动选票。仅在网页可识别且可选时尝试预选，无法核对张数请手动操作。");
+            d.Say("按官方开票时间设置并启动。勾选自动进入时，每个渠道的每场最多点击一次明确的购票入口。提交订单由你完成。勾选「待付款时弹出」后，识别到官网待付款订单会前置该窗口，不会代付。");
             d.Say("默认监听网页自行更新的内容。缺票刷新仅适用于确认活动且明确缺票的页面，间隔至少 60 秒。每轮最多监测 30 分钟。排队、登录、手动操作或访问异常会暂停或停止对应渠道。");
+            d.Say("选择两天会各开一个活动窗口。检测到待付款后，同一日期的其他渠道停止监测，另一天继续。请保留购票窗口，手机和外部浏览器中的订单无法检测。");
             d.Field("4   验证与人工处理");
             d.Say("字符、滑块、点选等验证需本人完成。出现提醒后在原网页处理，再点「已处理，重新检查」。未能识别时点击「申请人工介入」。提醒只在本机显示，不会将验证码发给其他人。");
             d.Say("如遇仅限 App 购票，请提前在手机端登录并完成购买。桌面浏览器和手机不会共享这里的登录状态。");
