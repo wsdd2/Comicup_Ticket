@@ -1,0 +1,210 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Threading.Tasks;
+using System.Windows.Threading;
+
+namespace Cp33 {
+    internal static class Tests {
+        static int count;
+        static void MakeIcon(FrameworkElement mark,string dir) {
+            var visual=new DrawingVisual();
+            using(var dc=visual.RenderOpen())dc.DrawRectangle(new VisualBrush(mark),null,new Rect(0,0,256,256));
+            var bitmap=new RenderTargetBitmap(256,256,96,96,PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
+            using(var buffer=new MemoryStream())using(var file=new BinaryWriter(File.Create(Path.Combine(dir,"CP33.ico")))){
+                png.Save(buffer);file.Write(new byte[]{0,0,1,0,1,0,0,0,0,0,1,0,32,0});
+                file.Write((int)buffer.Length);file.Write(22);file.Write(buffer.ToArray());
+            }
+        }
+        static void Assert(bool ok,string message) {
+            if(!ok)throw new Exception("FAILED: "+message);
+            Console.WriteLine("OK "+ ++count+" "+message);
+        }
+        static void Render(FrameworkElement element,string path) {
+            element.UpdateLayout();
+            var scale=1.5;
+            var r=new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth*scale),(int)Math.Ceiling(element.ActualHeight*scale),96*scale,96*scale,PixelFormats.Pbgra32);
+            r.Render(element);
+            var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(r));
+            using(var file=File.Create(path))png.Save(file);
+        }
+        static async Task Until(Func<bool> condition,int ms=10000) {
+            var until=DateTime.UtcNow.AddMilliseconds(ms);
+            while(!condition()&&DateTime.UtcNow<until)await Task.Delay(90);
+            if(!condition()) throw new Exception("Timeout after "+ms+" ms");
+        }
+        static void RunUnit(string dir) {
+            Assert(Site.Cpp.Detail(Routes.Cpp)==Routes.Cpp,"CP33 official event 7454");
+            Assert(Site.Cpp.Detail(Routes.Cpp+"0")==null,"other CPP event denied");
+            var good=Routes.ForId("123456");
+            Assert(Routes.ReadBili(good+"&from=abc#campaign")==good,"canonical Bili link");
+            Assert(Routes.ReadBili("123456")==good,"project id");
+            Assert(Routes.ReadBili("https://show.bilibili.com/m/platform/detail.html?id=123456")==good,"mobile URL");
+            Assert(Routes.ReadBili("https://show.bilibili.com/h5/detail.html?id=123456&from=share")==good,"H5 share URL");
+            foreach(var bad in new[]{"https://show.bilibili.com.example.com/platform/detail.html?id=4","https://show.bilibili.com@evil.test/platform/detail.html?id=7","javascript:alert(1)","http://show.bilibili.com/platform/detail.html?id=886","https://show.bilibili.com/platform/detail.html?id=1&id=2","https://show.bilibili.com:444/platform/detail.html?id=2","https://passport.bilibili.com/login?token=123","-34","../a","https://show.bilibili.com/platform/detail.html?id=00001"})
+                Assert(Routes.ReadBili(bad)==null,"reject invalid target");
+            var d=Clock.Parse("2026-12-17 19:00:00").Value;
+            Assert(d.UtcDateTime.Hour==11 && Clock.Display(TimeSpan.FromMilliseconds(10))=="00:00:01","UTC+8 and rounding");
+            Assert(!Clock.Parse("2026-13-41 29:00:00").HasValue,"bad time rejected");
+            var task=new Schedule{Target=d};
+            Assert(task.Check(d.AddSeconds(-61))==Moment.Idle&&task.Check(d.AddSeconds(-60))==Moment.Prepare&&
+                   task.Check(d.AddSeconds(-1))==Moment.Idle&&task.Check(d)==Moment.Fire&&task.Check(d)==Moment.Idle,"one warmup / one trigger");
+            Assert(new Schedule{Target=d}.Check(d.AddMinutes(4))==Moment.Missed,"wake late");
+            Assert(new Schedule{Target=d,Canceled=true}.Check(d)==Moment.Idle,"canceled");
+            Assert(!Desk.ReloadAllowed(false,false,true,false,true,true,true) &&
+                !Desk.ReloadAllowed(false,false,true,false,true,false,false) &&
+                 Desk.ReloadAllowed(false,false,true,false,true,true,false),"manual takeover + reload throttle");
+            var path=Path.Combine(dir,"unit-config.json");
+            var state=new Settings{Bili=good,Day="26",Tier="普通票",BiliTier="VIP",BiliQuantity=2,Enter=true};
+            state.Save(path);state.Save(path);
+            var back=Settings.Load(path);
+            Assert(back.Day=="26" && back.Tier=="普通票" && back.Bili==good && back.Enter,"config round trip");
+            Assert(back.BiliTier=="VIP" && back.BiliQuantity==2,"pre-sale Bili type and quantity persistence");
+            File.WriteAllBytes(Path.Combine(dir,"qr.png"),Ui.QrBytes(Routes.Cpp));
+        }
+        static async Task Simulate(Desk desk,string dir) {
+            desk.Config.Enter=true;desk.Config.Day="27";desk.Config.Tier="VIP";desk.Config.BiliTier="VIP";
+            desk.Begin(true,true);
+            Assert(desk.Windows.Length==2,"parallel demo started");
+            var a=desk.Windows.Single(p=>p.Site==Site.Cpp);
+            var b=desk.Windows.Single(p=>p.Site==Site.Bili);
+            try{await Until(()=>desk.Windows.All(p=>p.Loaded||p.Failed),10500);}
+            catch{foreach(var p in desk.Windows)Console.WriteLine("Page "+p.Site+" ready="+p.Ready+" loaded="+p.Loaded+" failed="+p.Failed+" state="+p.TestStatus);throw;}
+            foreach(var p in desk.Windows)Console.WriteLine("Page "+p.Site+" ready="+p.Ready+" loaded="+p.Loaded+" failed="+p.Failed);
+            Assert(a.Loaded&&b.Loaded,"WebView2 both pages ready");
+            Assert(a.Browser.CoreWebView2.Environment.UserDataFolder!=b.Browser.CoreWebView2.Environment.UserDataFolder,"isolated profiles");
+            Assert((await a.Browser.ExecuteScriptAsync("typeof test"))=="\"function\"","offline script valid");
+            await a.Browser.ExecuteScriptAsync("test(0)");
+            await Until(()=>a.Hold,2200);
+            Assert(a.Kind=="code" && !b.Hold,"distorted code detection and independent hold");
+            a.Recheck();await Task.Delay(270); Assert(a.Hold,"unresolved code cannot resume");
+            await Until(()=>!desk.Main.T("Phase").Text.Contains("8 秒"),12000);
+            await Task.Delay(2800);
+            string result=await b.Browser.ExecuteScriptAsync("document.getElementById('buy').innerText+'|'+Array.from(document.querySelectorAll('.selected')).map(e=>e.innerText).join('|')");
+            Console.WriteLine(result+" "+desk.Main.T("Last").Text);
+            Assert(result.Contains("演练完成")&&result.Contains("27")&&result.Contains("VIP"),"other channel advanced and selected preferences");
+            Assert(await b.Browser.ExecuteScriptAsync("Number(document.querySelector('.num').innerText)")=="2","Bili quantity synced from one to two");
+            Assert(a.Hold && desk.Running,"hold preserved across target");
+            await a.Browser.ExecuteScriptAsync("endTest()");a.Recheck();
+            await Until(()=>!desk.Running,4000);
+            Assert((await a.Browser.ExecuteScriptAsync("document.getElementById('buy').innerText")).Contains("演练完成"),"completed challenge then explicit resume");
+            var types=new[]{"code","slider","tiles","unknown"};
+            for(int i=1;i<=3;i++) {
+                await b.Browser.ExecuteScriptAsync("test("+i+")");await Until(()=>b.Hold,2300);
+                Assert(b.Kind==types[i],"challenge "+types[i]);
+                await b.Browser.ExecuteScriptAsync("endTest()");b.Recheck();await Until(()=>!b.Hold,1600);
+            }
+            b.Request("manual");Assert(b.Hold && b.Kind=="manual","fallback manual request");
+            b.Recheck();await Until(()=>!b.Hold);
+            var cfg=new Settings{Enter=true};
+            async Task<string> Check(string html) {
+                await a.Browser.ExecuteScriptAsync("document.body.innerHTML="+Pack.Json.Serialize(html));
+                return await a.Inspect(cfg,false,false);
+            }
+            Assert((await Check("<p>正在排队</p><button>立即购票</button>"))=="gate","queue guard");
+            Assert((await Check("<p>提交订单</p><button>立即购票</button>"))=="manual","checkout guard");
+            Assert((await Check("<button>立即购买</button>"))=="ready","ambiguous purchase button not clicked");
+            Assert((await Check("<button disabled>立即购票</button>暂时售罄"))=="sold","disabled guard");
+            Assert((await Check("<button>立即购票</button><button>选票</button>"))=="ambiguous","multiple buttons guard");
+            Assert((await Check("<button>立即购票</button><p>仅限官方APP购票</p>"))=="app","app-only guard");
+            Assert((await Check("<p>通道拥挤</p>"))=="busy","busy guard");
+            Assert((await Check("<form><button>立即购票</button></form>"))=="watch","no form submit");
+            await b.Browser.ExecuteScriptAsync("document.title='CP32';document.body.innerHTML='<button>立即购票</button>'");
+            Assert((await b.Inspect(cfg,false,false))=="unknown","wrong event guard");
+            async Task<Snapshot> Sample(string html) {
+                await b.Browser.ExecuteScriptAsync("document.title='CP33';document.body.innerHTML="+Pack.Json.Serialize(html));
+                return await b.Probe();
+            }
+            var sample=await Sample("<section>请先登录</section><div class='buyer-item'>资料</div>");
+            Assert(sample.login==-1 && sample.people<0,"logged out blocks buyer inference");
+            sample=await Sample("<header>退出登录</header><p>暂无购票人</p><button>立即购票</button>");
+            Assert(sample.login==1 && sample.people==0,"zero buyers");
+            Assert((await b.Inspect(cfg,false,false))=="precheck","no buyer stops click");
+            sample=await Sample("<section>购票人列表</section><div class='buyer-item'>访客</div><div class='buyer-item'>访客</div>");
+            Assert(sample.people==2 && sample.total==2,"buyer rows counted");
+            sample=await Sample("<section>购票人列表</section><div class='buyer-item selected'>访客</div><div class='buyer-item'>访客</div><button>立即购票</button>");
+            Assert(sample.people==1&&sample.total==2&&sample.selected==1,"selected count wins");
+            Assert((await b.Inspect(cfg,false,false))=="precheck","changed selection blocks entry");
+            sample=await Sample("<p>已预填 2 位购票人</p><button disabled class='sku-item'>普通票 未开售</button><button disabled class='sku-item'>VIP票</button>");
+            Assert(sample.people==2 && sample.tiers.Contains("普通票")&&sample.tiers.Length==2,"read pre-sale disabled options");
+            sample=await Sample("<p>已预填 2 位购票人</p><button>立即购票</button>");
+            cfg.BiliQuantity=1;
+            Assert((await b.Inspect(cfg,false,false))=="precheck","explicit mismatch stops");
+            cfg.BiliQuantity=2;
+            Assert((await b.Inspect(cfg,false,false))=="quantity","missing quantity control stops");
+            sample=await Sample("<p>已预填 2 位购票人</p><button>立即购票</button><section class='quantity'><button class='plus' disabled>+</button><span class='num'>1</span></section>");
+            Assert((await b.Inspect(cfg,false,false))=="quantity","respect quantity control limit");
+            sample=await Sample("<p>已预填 2 位购票人</p><button>立即购票</button><section class='quantity'><span class='num'>2</span></section>");
+            cfg.Enter=false;
+            Assert((await b.Inspect(cfg,false,false))=="ready","notification-only mode does not click");
+            cfg.Enter=true;
+            sample=await Sample("<div aria-checked='false' class='buyer-item'>访客</div><div aria-checked='false' class='buyer-item'>访客</div>");
+            Assert(sample.total==2 && sample.people==0,"no checked attendees means zero selected");
+            sample=await Sample("<p>已选 2 位观演人</p><input type='password'>");
+            Assert(sample.login<0 && sample.people<0,"sign-in prompt overrides old buyer count");
+            sample=await Sample("<header>扫码登录</header><button role='tab'>短信登录</button>");
+            var modes=await b.Modes();
+            Assert(modes.Contains("\"qr\":true") && modes.Contains("\"smsTab\":true"),"login capability recognition");
+            sample=await Sample("<input type=tel placeholder=请输入手机号><button>获取验证码</button>");
+            Assert((await b.Modes()).Contains("\"phone\":true"),"SMS form recognition");
+            sample=await Sample("<button>登录</button>");
+            Assert(sample.login==-1,"visible signed-out action");
+            sample=await Sample("<section>展会介绍</section>");
+            Assert(sample.people<0 && sample.login==0 && !(await b.Modes()).Contains("\"phone\":true"),"unknown login is not trusted");
+            desk.ApplySnapshot(Site.Bili,new Snapshot{login=1,people=2});Assert(desk.CountFor(Site.Bili)==2,"preflight recorded");
+            desk.ApplySnapshot(Site.Bili,new Snapshot{login=-1});Assert(desk.CountFor(Site.Bili)==0,"signout invalidates buyer count");
+            desk.Begin(true,true);desk.Cancel();
+            Assert(!desk.Running,"cancel unarms");
+            await Until(()=>desk.Windows.All(w=>w.Loaded||w.Failed),10000);
+            Assert(desk.Windows.All(w=>w.Loaded), "demo can reopen both profiles");
+            foreach(var w in desk.Windows)Assert(await w.Browser.ExecuteScriptAsync("document.getElementById('buy').disabled")=="true","canceled demo did not fire");
+        }
+        static async Task Public(Desk desk) {
+            foreach(var s in new[]{Site.Cpp,Site.Bili})desk.TestLogin(s);
+            var mall=desk.OpenEvent(Site.Bili,false);
+            var cpp=desk.OpenEvent(Site.Cpp,false);
+            await Until(()=>desk.Windows.All(p=>p.Loaded||p.Failed),40000);
+            await Task.Delay(3500);
+            foreach(var p in desk.Windows.Where(w=>w.Loaded)){
+                var user=await p.Probe();
+                Console.WriteLine(p.Site+" view login="+p.Login+", mode signals: "+(await p.Modes())+", login cue="+user?.login+
+                   ", cp33Event="+(p.Site.Detail(p.Source)==Routes.Cpp)+", notice="+p.Kind+", path="+new Uri(p.Source).AbsolutePath);
+            }
+            foreach(var p in desk.Windows)Console.WriteLine(p.Site+" "+(p.Login?"login":"event")+" loaded="+p.Loaded+" host="+(Uri.TryCreate(p.Source,UriKind.Absolute,out var u)?u.Host:"-")+" notice="+p.Kind);
+            Assert(desk.Windows.Length==4,"four independent views");
+            foreach(var id in new[]{Site.Cpp,Site.Bili})Assert(desk.Windows.Where(p=>p.Site==id).Select(p=>p.Browser.CoreWebView2.Environment.UserDataFolder).Distinct().Count()==1,"shared profile within "+id);
+        }
+        [STAThread]
+        static int Main(string[] args) {
+            var dir=Path.GetFullPath(args[0]);
+            Directory.CreateDirectory(dir);
+            int code=0;Desk desk=null;
+            try {
+                RunUnit(dir);
+                var app=Ui.Init();
+                app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);Environment.Exit(3);};
+                desk=new Desk(dir);desk.Config.Sound=false;app.MainWindow=desk.Main;
+                desk.Main.ShowActivated=false;desk.Main.ShowInTaskbar=false;
+                desk.Main.WindowStartupLocation=WindowStartupLocation.Manual;desk.Main.Left=-10000;desk.Main.Top=-10000;
+                desk.Main.ContentRendered+=async (s,e)=>{
+                    try {
+                        Render((FrameworkElement)desk.Main.Content,Path.Combine(dir,"preview.png"));
+                        MakeIcon(desk.Main.N<FrameworkElement>("Mark"),dir);
+                        Console.WriteLine("rendered "+desk.Main.ActualWidth+"x"+desk.Main.ActualHeight);
+                        if(args.Contains("simulate"))await Simulate(desk,dir);
+                        if(args.Contains("public"))await Public(desk);
+                        Console.WriteLine("PASS "+count);
+                    }catch(Exception err){Console.WriteLine(err);Console.WriteLine("Last: "+desk.Main.T("Last").Text);code=1;}
+                    finally{if(desk.Running)desk.Cancel();desk.Main.Close();}
+                };
+                app.Run(desk.Main);
+            }catch(Exception ex){Console.WriteLine(ex);return 2;}
+            return code;
+        }
+    }
+}

@@ -1,0 +1,36 @@
+# Local builds, NuGet downloads and generated dependencies
+bin/
+obj/
+release/
+testbin/
+artifacts/
+packages/
+*.nupkg
+/microsoft.web.webview2.*/
+/qrcoder.*/
+*.exe
+*.dll
+*.pdb
+*.zip
+
+# Private browser profiles, runtime configuration and test results
+CP33Desk/
+Profiles/
+Practice/
+EBWebView/
+*.WebView2/
+plan.json*
+unit-config.json
+test-output/
+public-check/
+*.log
+.env
+.env.*
+
+# Editor and Windows metadata
+.vs/
+.vscode/
+*.suo
+*.user
+Thumbs.db
+Desktop.ini
